@@ -730,6 +730,18 @@ app.post('/api/appointments', async (req, res) => {
       await ensureAppointmentsTable(pool);
       await ensureNotificationsTable(pool);
       await ensureClientsTable(pool);
+      await ensureDoctorSchedulesTable(pool);
+
+      // Verify the date & time slot was explicitly opened by the doctor and is active
+      const [validSlots]: any = await pool.query(
+        'SELECT id FROM doctor_schedules WHERE schedule_date = ? AND schedule_time = ? AND is_available = 1 LIMIT 1',
+        [date, time]
+      );
+      if (!validSlots || validSlots.length === 0) {
+        return res.status(400).json({
+          error: `A data ${date} às ${time} não está disponível na agenda da médica. Por favor, selecione um dia e horário disponibilizados.`
+        });
+      }
 
       // Conflict verification: prevent booking the same time slot if already taken and not cancelled
       const [conflicts]: any = await pool.query(
@@ -792,8 +804,18 @@ app.post('/api/appointments', async (req, res) => {
     }
   }
 
-  // If MySQL was not available, check conflict in local cache
+  // If MySQL was not available, check doctor schedule and conflict in local cache
   if (!pool) {
+    const localSchedules = readLocalSchedules();
+    const validLocalSlot = localSchedules.find(
+      s => s.date === date && s.time === time && s.isAvailable
+    );
+    if (!validLocalSlot) {
+      return res.status(400).json({
+        error: `A data ${date} às ${time} não está disponível na agenda da médica. Por favor, selecione um dia e horário disponibilizados.`
+      });
+    }
+
     const currentLocal = readLocalAppointments();
     const conflict = currentLocal.find(a => a.date === date && a.time === time && a.status !== 'cancelado' && a.id !== appointmentId);
     if (conflict) {
@@ -2177,37 +2199,6 @@ async function ensureDoctorSchedulesTable(pool: any) {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
 
-    // Check if table has records; if 0, auto-seed upcoming 14 days (weekdays)
-    const [rows]: any = await pool.query('SELECT COUNT(*) as count FROM doctor_schedules');
-    if (rows && rows[0] && Number(rows[0].count) === 0) {
-      console.log('Seeding initial doctor schedules in MySQL...');
-      const defaultTimes = ['09:00', '10:00', '11:15', '14:00', '15:30', '16:45', '18:00'];
-      const defaultClinic = 'Clínica Principal - Jardins & Vila Olímpia';
-      const today = new Date();
-
-      for (let i = 1; i <= 14; i++) {
-        const d = new Date(today);
-        d.setDate(today.getDate() + i);
-        const dayOfWeek = d.getDay();
-        if (dayOfWeek === 0) continue; // Pular domingo
-        const yyyy = d.getFullYear();
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        const dateStr = `${yyyy}-${mm}-${dd}`;
-        const clinic = dayOfWeek === 6 ? 'Unidade Alphaville (Sábado)' : defaultClinic;
-        const times = dayOfWeek === 6 ? ['09:00', '10:00', '11:00', '12:00'] : defaultTimes;
-
-        for (const t of times) {
-          const id = 'sch-' + dateStr + '-' + t.replace(':', '');
-          await pool.query(
-            `INSERT IGNORE INTO doctor_schedules (id, schedule_date, schedule_time, clinic_name, is_available)
-             VALUES (?, ?, ?, ?, 1)`,
-            [id, dateStr, t, clinic]
-          );
-        }
-      }
-    }
-
     schedulesTableEnsured = true;
   } catch (err: any) {
     console.warn('Could not ensure doctor_schedules table:', err.message);
@@ -2219,6 +2210,7 @@ app.get('/api/schedules', async (req, res) => {
   const { date, startDate, endDate } = req.query;
   const pool = getMySqlPool();
   let schedules: any[] = [];
+  let fetchedFromMySql = false;
 
   if (pool) {
     try {
@@ -2255,6 +2247,7 @@ app.get('/api/schedules', async (req, res) => {
       query += ' ORDER BY s.schedule_date ASC, s.schedule_time ASC';
 
       const [rows]: any = await pool.query(query, params);
+      fetchedFromMySql = true;
       schedules = (rows || []).map((r: any) => ({
         id: r.id,
         date: r.date,
@@ -2273,7 +2266,7 @@ app.get('/api/schedules', async (req, res) => {
     }
   }
 
-  if (schedules.length === 0) {
+  if (!fetchedFromMySql) {
     const local = readLocalSchedules();
     const apts = readLocalAppointments();
     schedules = local
@@ -2303,7 +2296,98 @@ app.get('/api/schedules', async (req, res) => {
   res.json(schedules);
 });
 
-// GET /api/schedules/available - For client booking (shows available times and clinic for a date)
+// GET /api/schedules/available-dates - Lists ONLY dates opened by the doctor (today onwards) with slot availability
+app.get('/api/schedules/available-dates', async (req, res) => {
+  const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+  const pool = getMySqlPool();
+  let rowsList: { date: string; time: string; clinicName: string; isBooked: boolean }[] = [];
+  let fetchedFromMySql = false;
+
+  if (pool) {
+    try {
+      await ensureDoctorSchedulesTable(pool);
+      await ensureAppointmentsTable(pool);
+
+      const [rows]: any = await pool.query(
+        `SELECT 
+          s.schedule_date as date,
+          s.schedule_time as time,
+          s.clinic_name as clinicName,
+          a.id as appointmentId,
+          a.status as appointmentStatus
+        FROM doctor_schedules s
+        LEFT JOIN appointments a ON a.appointment_date = s.schedule_date 
+                                AND a.appointment_time = s.schedule_time 
+                                AND a.status != 'cancelado'
+        WHERE s.is_available = 1 AND s.schedule_date >= ?
+        ORDER BY s.schedule_date ASC, s.schedule_time ASC`,
+        [todayStr]
+      );
+
+      fetchedFromMySql = true;
+      rowsList = (rows || []).map((r: any) => ({
+        date: r.date,
+        time: r.time,
+        clinicName: r.clinicName,
+        isBooked: Boolean(r.appointmentId && r.appointmentStatus !== 'cancelado')
+      }));
+    } catch (e: any) {
+      console.warn('Error fetching available dates from MySQL:', e.message);
+    }
+  }
+
+  if (!fetchedFromMySql) {
+    const local = readLocalSchedules()
+      .filter(s => s.isAvailable && s.date >= todayStr)
+      .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
+    const localApts = readLocalAppointments();
+
+    rowsList = local.map(s => {
+      const apt = localApts.find(a => a.date === s.date && a.time === s.time && a.status !== 'cancelado');
+      return {
+        date: s.date,
+        time: s.time,
+        clinicName: s.clinicName,
+        isBooked: Boolean(apt)
+      };
+    });
+  }
+
+  // Group by date
+  const grouped = new Map<string, {
+    date: string;
+    clinicName: string;
+    totalSlots: number;
+    freeSlots: number;
+    slots: { time: string; isBooked: boolean; clinicName: string }[];
+  }>();
+
+  for (const row of rowsList) {
+    if (!grouped.has(row.date)) {
+      grouped.set(row.date, {
+        date: row.date,
+        clinicName: row.clinicName,
+        totalSlots: 0,
+        freeSlots: 0,
+        slots: []
+      });
+    }
+    const entry = grouped.get(row.date)!;
+    entry.slots.push({
+      time: row.time,
+      isBooked: row.isBooked,
+      clinicName: row.clinicName
+    });
+    entry.totalSlots += 1;
+    if (!row.isBooked) {
+      entry.freeSlots += 1;
+    }
+  }
+
+  res.json(Array.from(grouped.values()));
+});
+
+// GET /api/schedules/available - For client booking (shows ONLY doctor-configured slots for a date)
 app.get('/api/schedules/available', async (req, res) => {
   const { date } = req.query;
   if (!date) {
@@ -2312,14 +2396,14 @@ app.get('/api/schedules/available', async (req, res) => {
 
   const pool = getMySqlPool();
   let slots: any[] = [];
-  let clinicName = 'Clínica Principal - Dra. Kaline';
+  let clinicName = '';
+  let fetchedFromMySql = false;
 
   if (pool) {
     try {
       await ensureDoctorSchedulesTable(pool);
       await ensureAppointmentsTable(pool);
 
-      // Fetch doctor schedules for this date
       const [rows]: any = await pool.query(
         `SELECT 
           s.id,
@@ -2338,6 +2422,7 @@ app.get('/api/schedules/available', async (req, res) => {
         [date]
       );
 
+      fetchedFromMySql = true;
       if (rows && rows.length > 0) {
         clinicName = rows[0].clinicName;
         slots = rows.map((r: any) => ({
@@ -2351,9 +2436,11 @@ app.get('/api/schedules/available', async (req, res) => {
     }
   }
 
-  // Fallback or default slots if doctor has not created explicit slots for this date
-  if (slots.length === 0) {
-    const local = readLocalSchedules().filter(s => s.date === date && s.isAvailable);
+  // Fallback to local schedules JSON only if MySQL is unavailable (never invent fake default hours)
+  if (!fetchedFromMySql) {
+    const local = readLocalSchedules()
+      .filter(s => s.date === date && s.isAvailable)
+      .sort((a, b) => a.time.localeCompare(b.time));
     const localApts = readLocalAppointments();
 
     if (local.length > 0) {
@@ -2364,17 +2451,6 @@ app.get('/api/schedules/available', async (req, res) => {
           time: s.time,
           isBooked: Boolean(apt),
           clinicName: s.clinicName
-        };
-      });
-    } else {
-      // Default standard clinic hours
-      const defaultTimes = ['09:00', '10:00', '11:15', '14:00', '15:30', '16:45', '18:00'];
-      slots = defaultTimes.map(t => {
-        const apt = localApts.find(a => a.date === date && a.time === t && a.status !== 'cancelado');
-        return {
-          time: t,
-          isBooked: Boolean(apt),
-          clinicName
         };
       });
     }

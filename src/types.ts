@@ -193,3 +193,15 @@ export interface DayAvailabilityResponse {
     clinicName: string;
   }[];
 }
+
+export interface AvailableDateSummary {
+  date: string; // YYYY-MM-DD
+  clinicName: string;
+  totalSlots: number;
+  freeSlots: number;
+  slots: {
+    time: string;
+    isBooked: boolean;
+    clinicName: string;
+  }[];
+}

@@ -1293,15 +1293,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span>Entrar no Painel</span>
                   )}
                 </button>
-
-                <div className="pt-2 text-center">
-                  <p className="text-[11px] text-stone-500">
-                    Credenciais salvas no banco de dados MySQL.
-                  </p>
-                  <p className="text-[10px] text-stone-400 mt-0.5">
-                    Acesso inicial padrão: usuário <strong className="text-stone-700 font-mono">admin</strong> / senha <strong className="text-stone-700 font-mono">admin</strong>
-                  </p>
-                </div>
               </form>
             </div>
           </div>

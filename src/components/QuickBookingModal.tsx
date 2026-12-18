@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   X, 
   Calendar as CalendarIcon, 
@@ -14,9 +14,8 @@ import {
   MapPin,
   AlertCircle
 } from 'lucide-react';
-import { Procedure, Appointment } from '../types';
+import { Procedure, Appointment, AvailableDateSummary } from '../types';
 import { storageService } from '../services/storageService';
-import { CLINIC_INFO } from '../data/initialData';
 
 interface QuickBookingModalProps {
   isOpen: boolean;
@@ -24,6 +23,20 @@ interface QuickBookingModalProps {
   procedures: Procedure[];
   initialProcedureId?: string;
   onBookingComplete?: (appointment: Appointment) => void;
+}
+
+const WEEKDAYS_SHORT = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+const MONTHS_SHORT = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'Out', 'Nov', 'Dez'];
+
+function parseLocalDateParts(dateStr: string) {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const d = new Date(year, (month || 1) - 1, day || 1);
+  return {
+    weekday: WEEKDAYS_SHORT[d.getDay()] || '',
+    day: String(day || 1).padStart(2, '0'),
+    monthShort: MONTHS_SHORT[(month || 1) - 1] || '',
+    formattedBR: `${String(day || 1).padStart(2, '0')}/${String(month || 1).padStart(2, '0')}/${year}`
+  };
 }
 
 export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
@@ -35,7 +48,7 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
 }) => {
   const [selectedProcedureId, setSelectedProcedureId] = useState<string>(initialProcedureId || 'tricoscopia-digital');
   const [selectedDate, setSelectedDate] = useState<string>('');
-  const [selectedTime, setSelectedTime] = useState<string>('10:00');
+  const [selectedTime, setSelectedTime] = useState<string>('');
   const [clientName, setClientName] = useState<string>('');
   const [clientPhone, setClientPhone] = useState<string>('');
   const [clientEmail, setClientEmail] = useState<string>('');
@@ -44,61 +57,87 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
   const [formError, setFormError] = useState<string>('');
   const [confirmedBooking, setConfirmedBooking] = useState<Appointment | null>(null);
 
-  // Doctor Schedule & Availability State
-  const [dayClinicName, setDayClinicName] = useState<string>('Clínica Principal - Dra. Kaline');
+  // Doctor Schedule & Availability State (STRICTLY dates opened by the doctor)
+  const [availableDates, setAvailableDates] = useState<AvailableDateSummary[]>([]);
+  const [isLoadingDates, setIsLoadingDates] = useState<boolean>(false);
+  const [dayClinicName, setDayClinicName] = useState<string>('');
   const [daySlots, setDaySlots] = useState<{ time: string; isBooked: boolean; clinicName: string }[]>([]);
   const [isLoadingSlots, setIsLoadingSlots] = useState<boolean>(false);
 
-  // Set default date to tomorrow
+  const loadAvailableDates = useCallback(async (preferredDate?: string) => {
+    setIsLoadingDates(true);
+    try {
+      const dates = await storageService.fetchAvailableDates();
+      setAvailableDates(dates);
+
+      const targetDate =
+        (preferredDate && dates.find(d => d.date === preferredDate && d.freeSlots > 0)) ||
+        dates.find(d => d.freeSlots > 0) ||
+        null;
+
+      if (targetDate) {
+        setSelectedDate(targetDate.date);
+        setDayClinicName(targetDate.clinicName || '');
+        setDaySlots(targetDate.slots || []);
+        const firstFree = (targetDate.slots || []).find(s => !s.isBooked);
+        setSelectedTime(firstFree ? firstFree.time : '');
+      } else {
+        setSelectedDate('');
+        setDayClinicName('');
+        setDaySlots([]);
+        setSelectedTime('');
+      }
+    } catch (e) {
+      console.warn('Error fetching available dates:', e);
+      setAvailableDates([]);
+      setSelectedDate('');
+      setDayClinicName('');
+      setDaySlots([]);
+      setSelectedTime('');
+    } finally {
+      setIsLoadingDates(false);
+    }
+  }, []);
+
+  // Load ONLY doctor-configured available dates when modal opens
   useEffect(() => {
     if (isOpen) {
-      const tomorrow = new Date();
-      tomorrow.setDate(tomorrow.getDate() + 1);
-      const yyyy = tomorrow.getFullYear();
-      const mm = String(tomorrow.getMonth() + 1).padStart(2, '0');
-      const dd = String(tomorrow.getDate()).padStart(2, '0');
-      setSelectedDate(`${yyyy}-${mm}-${dd}`);
       if (initialProcedureId) {
         setSelectedProcedureId(initialProcedureId);
       }
       setConfirmedBooking(null);
       setFormError('');
+      loadAvailableDates();
     }
-  }, [isOpen, initialProcedureId]);
+  }, [isOpen, initialProcedureId, loadAvailableDates]);
 
-  // Load available slots & clinic whenever date changes
-  useEffect(() => {
-    if (!isOpen || !selectedDate) return;
-    let isCancelled = false;
+  // Refresh live slot availability whenever the patient clicks a different opened date
+  const handleSelectDate = async (dateObj: AvailableDateSummary) => {
+    if (dateObj.freeSlots === 0) return;
+
+    setSelectedDate(dateObj.date);
+    setDayClinicName(dateObj.clinicName || '');
+    setDaySlots(dateObj.slots || []);
+    setFormError('');
+
+    const firstFreeImmediate = (dateObj.slots || []).find(s => !s.isBooked);
+    setSelectedTime(firstFreeImmediate ? firstFreeImmediate.time : '');
+
+    // Fetch live slots for this exact day to prevent race conditions
     setIsLoadingSlots(true);
-
-    storageService.fetchDayAvailability(selectedDate)
-      .then((res) => {
-        if (isCancelled) return;
-        setDayClinicName(res.clinicName || 'Clínica Principal - Dra. Kaline');
-        const slots = res.slots || [];
-        setDaySlots(slots);
-
-        // Auto-select first free slot if current is booked or nonexistent
-        const currentSlot = slots.find(s => s.time === selectedTime);
-        if (!currentSlot || currentSlot.isBooked) {
-          const firstFree = slots.find(s => !s.isBooked);
-          if (firstFree) {
-            setSelectedTime(firstFree.time);
-          }
-        }
-      })
-      .catch((e) => {
-        console.warn('Error fetching availability:', e);
-      })
-      .finally(() => {
-        if (!isCancelled) setIsLoadingSlots(false);
-      });
-
-    return () => {
-      isCancelled = true;
-    };
-  }, [isOpen, selectedDate]);
+    try {
+      const res = await storageService.fetchDayAvailability(dateObj.date);
+      setDayClinicName(res.clinicName || dateObj.clinicName || '');
+      const freshSlots = res.slots || [];
+      setDaySlots(freshSlots);
+      const firstFree = freshSlots.find(s => !s.isBooked);
+      setSelectedTime(firstFree ? firstFree.time : '');
+    } catch (e) {
+      console.warn('Error refreshing day availability:', e);
+    } finally {
+      setIsLoadingSlots(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -108,9 +147,29 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
     duration: '60 minutos'
   };
 
+  const selectedSlotObj = daySlots.find(s => s.time === selectedTime);
+  const canSubmitBooking =
+    Boolean(selectedDate) &&
+    Boolean(selectedTime) &&
+    Boolean(selectedSlotObj && !selectedSlotObj.isBooked) &&
+    !isSubmitting &&
+    !isLoadingDates &&
+    !isLoadingSlots;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
+
+    if (!selectedDate) {
+      setFormError('Selecione um dos dias disponibilizados na agenda para continuar.');
+      return;
+    }
+
+    if (!selectedTime || !selectedSlotObj || selectedSlotObj.isBooked) {
+      setFormError('Selecione um horário disponível para continuar.');
+      return;
+    }
+
     if (!clientName.trim() || !clientPhone.trim()) {
       setFormError('Por favor, preencha pelo menos seu nome e WhatsApp para contato.');
       return;
@@ -136,15 +195,26 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
     } catch (err: any) {
       setIsSubmitting(false);
       setFormError(err.message || 'Erro ao processar agendamento. Tente novamente.');
+      // Refresh dates/slots in case someone just booked the selected slot
+      loadAvailableDates(selectedDate);
     }
   };
 
   const generateWhatsAppConfirmationUrl = () => {
     if (!confirmedBooking) return '';
-    const text = `Olá Dra. Kaline! Acabei de agendar uma consulta pelo site:%0A%0A*Paciente:* ${confirmedBooking.clientName}%0A*Procedimento:* ${confirmedBooking.procedureTitle}%0A*Data:* ${confirmedBooking.date}%0A*Horário:* ${confirmedBooking.time}%0A*Contato:* ${confirmedBooking.clientPhone}%0A${confirmedBooking.notes ? `*Obs:* ${confirmedBooking.notes}%0A` : ''}%0APoderia confirmar o meu agendamento? Obrigada!`;
+    const dateFormatted = parseLocalDateParts(confirmedBooking.date).formattedBR;
+    const text = `Olá Dra. Kaline! Acabei de agendar uma consulta pelo site:%0A%0A*Paciente:* ${confirmedBooking.clientName}%0A*Procedimento:* ${confirmedBooking.procedureTitle}%0A*Data:* ${dateFormatted}%0A*Horário:* ${confirmedBooking.time}%0A*Local:* ${dayClinicName || 'Clínica Dra. Kaline'}%0A*Contato:* ${confirmedBooking.clientPhone}%0A${confirmedBooking.notes ? `*Obs:* ${confirmedBooking.notes}%0A` : ''}%0APoderia confirmar o meu agendamento? Obrigada!`;
     const num = storageService.getWhatsappNumber();
     return `https://wa.me/${num}?text=${text}`;
   };
+
+  const generateWhatsAppInquiryUrl = () => {
+    const text = `Olá Dra. Kaline! Gostaria de consultar as próximas datas disponíveis para avaliação de ${selectedProcedure.title}.`;
+    const num = storageService.getWhatsappNumber();
+    return `https://wa.me/${num}?text=${encodeURIComponent(text)}`;
+  };
+
+  const hasAnyFreeDate = availableDates.some(d => d.freeSlots > 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-xs animate-in fade-in duration-200">
@@ -153,7 +223,7 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
         {/* Close Button */}
         <button
           onClick={onClose}
-          className="absolute top-5 right-5 p-2 text-[#ada49c] hover:text-[#3b3530] hover:bg-[#c9bcad]/30 rounded-full transition-colors"
+          className="absolute top-5 right-5 p-2 text-[#ada49c] hover:text-[#3b3530] hover:bg-[#c9bcad]/30 rounded-full transition-colors cursor-pointer"
         >
           <X className="w-5 h-5" />
         </button>
@@ -186,11 +256,13 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
               </div>
               <div className="flex justify-between border-b border-[#c9bcad]/60 pb-2">
                 <span className="text-[#ada49c]">Data e Horário:</span>
-                <span className="font-semibold text-[#3b3530]">{confirmedBooking.date} às {confirmedBooking.time}</span>
+                <span className="font-semibold text-[#3b3530]">
+                  {parseLocalDateParts(confirmedBooking.date).formattedBR} às {confirmedBooking.time}
+                </span>
               </div>
               <div className="flex justify-between border-b border-[#c9bcad]/60 pb-2">
                 <span className="text-[#ada49c]">Local do Atendimento:</span>
-                <span className="font-semibold text-[#3b3530] text-right">{dayClinicName || 'Clínica Principal - Dra. Kaline'}</span>
+                <span className="font-semibold text-[#3b3530] text-right">{dayClinicName || 'Clínica Dra. Kaline'}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-[#ada49c]">Status:</span>
@@ -218,7 +290,7 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
 
               <button
                 onClick={onClose}
-                className="w-full py-2.5 px-4 bg-[#c9bcad]/30 hover:bg-[#c9bcad]/60 text-[#3b3530] font-semibold text-xs rounded-xl transition-colors"
+                className="w-full py-2.5 px-4 bg-[#c9bcad]/30 hover:bg-[#c9bcad]/60 text-[#3b3530] font-semibold text-xs rounded-xl transition-colors cursor-pointer"
               >
                 Concluir e Fechar
               </button>
@@ -238,7 +310,7 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
                 Reserve sua Avaliação
               </h3>
               <p className="text-xs text-[#655d56]">
-                Escolha o procedimento, o melhor dia e receba lembretes automáticos de consulta.
+                Escolha o procedimento, um dos dias disponibilizados na agenda e o horário desejado.
               </p>
               <div className="flex items-center gap-1.5 text-[11px] text-[#655d56] bg-[#c9bcad]/20 px-3 py-1.5 rounded-xl border border-[#c9bcad]/40 mt-1">
                 <MapPin className="w-3.5 h-3.5 text-[#aa907d] shrink-0" />
@@ -265,91 +337,176 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
               </select>
             </div>
 
-            {/* Date and Time Selector */}
+            {/* Date and Time Selector (ONLY Doctor-Available Dates) */}
             <div className="space-y-3.5">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="block text-xs font-semibold text-[#3b3530] flex items-center gap-1">
                     <CalendarIcon className="w-3.5 h-3.5 text-[#aa907d]" />
-                    <span>2. Data Preferida da Consulta:</span>
+                    <span>2. Dias Disponíveis na Agenda:</span>
                   </label>
-                  {isLoadingSlots && (
+                  {(isLoadingDates || isLoadingSlots) && (
                     <span className="text-[11px] text-[#aa907d] font-medium animate-pulse">
-                      Consultando agenda da médica...
+                      Consultando agenda...
                     </span>
                   )}
                 </div>
-                <input
-                  type="date"
-                  required
-                  value={selectedDate}
-                  min={new Date().toISOString().split('T')[0]}
-                  onChange={(e) => setSelectedDate(e.target.value)}
-                  className="w-full p-2.5 bg-[#f4f3eb] border border-[#c9bcad] rounded-xl text-xs text-[#3b3530] focus:outline-none focus:ring-2 focus:ring-[#aa907d]"
-                />
-                {dayClinicName && (
+
+                {isLoadingDates ? (
+                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 pt-1">
+                    {[1, 2, 3, 4].map((i) => (
+                      <div
+                        key={i}
+                        className="h-16 rounded-xl bg-[#e8e4dc] border border-[#d4cec5] animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : availableDates.length === 0 ? (
+                  <div className="p-4 bg-[#eae6dc]/70 border border-[#c9bcad] rounded-2xl text-center space-y-2.5">
+                    <div className="flex items-center justify-center gap-1.5 text-xs font-semibold text-[#3b3530]">
+                      <AlertCircle className="w-4 h-4 text-[#aa907d]" />
+                      <span>Nenhum dia disponibilizado no momento</span>
+                    </div>
+                    <p className="text-[11px] text-[#655d56]">
+                      A agenda de atendimento ainda não possui novas datas liberadas. Fale com nossa equipe pelo WhatsApp para verificar próximas vagas.
+                    </p>
+                    <a
+                      href={generateWhatsAppInquiryUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#25D366] hover:bg-[#20bd5a] text-white text-[11px] font-semibold rounded-xl transition-colors"
+                    >
+                      <MessageCircle className="w-3.5 h-3.5" />
+                      <span>Consultar próximas datas via WhatsApp</span>
+                    </a>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 pt-1 max-h-48 overflow-y-auto pr-1">
+                      {availableDates.map((dateObj) => {
+                        const parts = parseLocalDateParts(dateObj.date);
+                        const isFull = dateObj.freeSlots === 0;
+                        const isSelected = selectedDate === dateObj.date && !isFull;
+
+                        return (
+                          <button
+                            key={dateObj.date}
+                            type="button"
+                            disabled={isFull}
+                            onClick={() => handleSelectDate(dateObj)}
+                            className={`py-2 px-2 rounded-xl border transition-all text-center flex flex-col items-center justify-center gap-0.5 ${
+                              isFull
+                                ? 'bg-[#e2ded6]/60 border-[#d4cec5] text-[#9c938a] cursor-not-allowed opacity-60'
+                                : isSelected
+                                ? 'bg-[#aa907d] text-white border-[#aa907d] shadow-sm ring-2 ring-[#aa907d]/30 cursor-pointer'
+                                : 'bg-[#f4f3eb] hover:bg-[#eae6dc] border-[#c9bcad] text-[#3b3530] cursor-pointer'
+                            }`}
+                          >
+                            <span
+                              className={`text-[10px] font-bold tracking-wider uppercase ${
+                                isSelected ? 'text-white/85' : isFull ? 'text-[#9c938a]' : 'text-[#aa907d]'
+                              }`}
+                            >
+                              {parts.weekday}
+                            </span>
+                            <span className={`text-xs font-bold leading-tight ${isFull ? 'line-through' : ''}`}>
+                              {parts.day} {parts.monthShort}
+                            </span>
+                            {isFull ? (
+                              <span className="text-[9px] uppercase tracking-wider font-semibold text-rose-700/80">
+                                Lotado
+                              </span>
+                            ) : (
+                              <span
+                                className={`text-[9px] font-medium ${
+                                  isSelected ? 'text-white/90' : 'text-emerald-700'
+                                }`}
+                              >
+                                {dateObj.freeSlots} {dateObj.freeSlots === 1 ? 'vaga' : 'vagas'}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {!hasAnyFreeDate && (
+                      <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2 mt-2">
+                        <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Todos os dias disponibilizados estão com horários esgotados no momento.</span>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {selectedDate && dayClinicName && (
                   <div className="flex items-center gap-1.5 text-[11px] text-[#524438] bg-[#c9bcad]/25 px-3 py-1.5 rounded-xl border border-[#c9bcad]/60 mt-1">
                     <MapPin className="w-3.5 h-3.5 text-[#aa907d] shrink-0" />
-                    <span>Atendimento neste dia em: <strong className="text-[#3b3530]">{dayClinicName}</strong></span>
+                    <span>
+                      Atendimento em <strong>{parseLocalDateParts(selectedDate).formattedBR}</strong>:{' '}
+                      <strong className="text-[#3b3530]">{dayClinicName}</strong>
+                    </span>
                   </div>
                 )}
               </div>
 
               {/* Time Slots Selector */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="block text-xs font-semibold text-[#3b3530] flex items-center gap-1">
-                    <Clock className="w-3.5 h-3.5 text-[#aa907d]" />
-                    <span>3. Horários Disponíveis:</span>
-                  </label>
-                  <span className="text-[10px] text-[#857b73]">
-                    Selecione um horário verde/livre
-                  </span>
+              {selectedDate && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="block text-xs font-semibold text-[#3b3530] flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 text-[#aa907d]" />
+                      <span>3. Horários Disponíveis:</span>
+                    </label>
+                    <span className="text-[10px] text-[#857b73]">
+                      Selecione um horário livre
+                    </span>
+                  </div>
+
+                  {daySlots.length === 0 && !isLoadingSlots ? (
+                    <p className="text-xs text-[#ada49c] italic py-2">Nenhum horário disponível para esta data.</p>
+                  ) : (
+                    <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 pt-1">
+                      {daySlots.map((slot) => {
+                        const isSelected = selectedTime === slot.time && !slot.isBooked;
+                        return (
+                          <button
+                            key={slot.time}
+                            type="button"
+                            disabled={slot.isBooked}
+                            onClick={() => !slot.isBooked && setSelectedTime(slot.time)}
+                            className={`py-2 px-2 rounded-xl text-xs font-medium border transition-all text-center relative ${
+                              slot.isBooked
+                                ? 'bg-[#e2ded6]/60 border-[#d4cec5] text-[#9c938a] cursor-not-allowed opacity-60'
+                                : isSelected
+                                ? 'bg-[#aa907d] text-white border-[#aa907d] shadow-sm font-semibold ring-2 ring-[#aa907d]/30 cursor-pointer'
+                                : 'bg-[#f4f3eb] hover:bg-[#eae6dc] border-[#c9bcad] text-[#3b3530] cursor-pointer'
+                            }`}
+                          >
+                            <div className={slot.isBooked ? 'line-through' : ''}>{slot.time}</div>
+                            {slot.isBooked ? (
+                              <span className="block text-[9px] uppercase tracking-wider font-semibold text-rose-700/80">
+                                Ocupado
+                              </span>
+                            ) : (
+                              <span className={`block text-[9px] ${isSelected ? 'text-white/80 font-normal' : 'text-[#857b73]'}`}>
+                                Disponível
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {daySlots.length > 0 && daySlots.every(s => s.isBooked) && (
+                    <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2 mt-2">
+                      <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>Todos os horários desta data já foram reservados. Por favor, selecione outro dia acima.</span>
+                    </div>
+                  )}
                 </div>
-
-                {daySlots.length === 0 && !isLoadingSlots ? (
-                  <p className="text-xs text-[#ada49c] italic py-2">Nenhum horário cadastrado para esta data.</p>
-                ) : (
-                  <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 pt-1">
-                    {daySlots.map((slot) => {
-                      const isSelected = selectedTime === slot.time && !slot.isBooked;
-                      return (
-                        <button
-                          key={slot.time}
-                          type="button"
-                          disabled={slot.isBooked}
-                          onClick={() => !slot.isBooked && setSelectedTime(slot.time)}
-                          className={`py-2 px-2 rounded-xl text-xs font-medium border transition-all text-center relative ${
-                            slot.isBooked
-                              ? 'bg-[#e2ded6]/60 border-[#d4cec5] text-[#9c938a] cursor-not-allowed opacity-60'
-                              : isSelected
-                              ? 'bg-[#aa907d] text-white border-[#aa907d] shadow-sm font-semibold ring-2 ring-[#aa907d]/30'
-                              : 'bg-[#f4f3eb] hover:bg-[#eae6dc] border-[#c9bcad] text-[#3b3530]'
-                          }`}
-                        >
-                          <div className={slot.isBooked ? 'line-through' : ''}>{slot.time}</div>
-                          {slot.isBooked ? (
-                            <span className="block text-[9px] uppercase tracking-wider font-semibold text-rose-700/80">
-                              Ocupado
-                            </span>
-                          ) : (
-                            <span className={`block text-[9px] ${isSelected ? 'text-white/80 font-normal' : 'text-[#857b73]'}`}>
-                              Disponível
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {daySlots.length > 0 && daySlots.every(s => s.isBooked) && (
-                  <div className="p-3 bg-amber-50/90 border border-amber-200 rounded-xl text-xs text-amber-900 flex items-center gap-2 mt-2">
-                    <AlertCircle className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>Todos os horários desta data já foram reservados. Por favor, selecione outra data acima.</span>
-                  </div>
-                )}
-              </div>
+              )}
             </div>
 
             {/* Patient Information */}
@@ -430,8 +587,8 @@ export const QuickBookingModal: React.FC<QuickBookingModalProps> = ({
             {/* Submit Button */}
             <button
               type="submit"
-              disabled={isSubmitting}
-              className="w-full py-3.5 px-4 bg-[#aa907d] hover:bg-[#967e6c] text-[#f4f3eb] font-semibold text-xs uppercase tracking-wider rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              disabled={!canSubmitBooking}
+              className="w-full py-3.5 px-4 bg-[#aa907d] hover:bg-[#967e6c] text-[#f4f3eb] font-semibold text-xs uppercase tracking-wider rounded-xl shadow-md hover:shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <CalendarIcon className="w-4 h-4 text-[#f4f3eb]" />
               <span>{isSubmitting ? 'Processando...' : 'Confirmar Pré-Agendamento'}</span>

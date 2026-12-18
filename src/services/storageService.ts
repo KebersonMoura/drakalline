@@ -10,7 +10,8 @@ import {
   AdminUser,
   EmailSettings,
   DoctorSchedule,
-  DayAvailabilityResponse
+  DayAvailabilityResponse,
+  AvailableDateSummary
 } from '../types';
 import { 
   INITIAL_APPOINTMENTS, 
@@ -1696,12 +1697,28 @@ class StorageService {
     return [];
   }
 
+  async fetchAvailableDates(): Promise<AvailableDateSummary[]> {
+    try {
+      const res = await fetch('/api/schedules/available-dates');
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data)) {
+          return data;
+        }
+      }
+    } catch (err) {
+      console.warn('Error fetching available dates from server:', err);
+    }
+
+    return [];
+  }
+
   async fetchDayAvailability(date: string): Promise<DayAvailabilityResponse> {
     try {
       const res = await fetch(`/api/schedules/available?date=${encodeURIComponent(date)}`);
       if (res.ok) {
         const data = await res.json();
-        if (data && data.slots) {
+        if (data && Array.isArray(data.slots)) {
           return data;
         }
       }
@@ -1709,17 +1726,10 @@ class StorageService {
       console.warn('Error fetching day availability from server:', err);
     }
 
-    // Default fallback
-    const defaultTimes = ['09:00', '10:00', '11:15', '14:00', '15:30', '16:45', '18:00'];
-    const apts = this.getAppointments().filter(a => a.date === date && a.status !== 'cancelado');
     return {
       date,
-      clinicName: 'Clínica Principal - Dra. Kaline (Vila Olímpia)',
-      slots: defaultTimes.map(t => ({
-        time: t,
-        isBooked: apts.some(a => a.time === t),
-        clinicName: 'Clínica Principal - Dra. Kaline (Vila Olímpia)'
-      }))
+      clinicName: '',
+      slots: []
     };
   }
 

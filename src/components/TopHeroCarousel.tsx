@@ -176,7 +176,7 @@ export const TopHeroCarousel: React.FC<TopHeroCarouselProps> = ({
                 </div>
 
                 {/* MOBILE VIEW: Minimal layout displaying ONLY Title and Short Message */}
-                <div className="sm:hidden relative z-10 w-full px-5 py-6 mt-auto flex flex-col justify-end">
+                <div className="sm:hidden relative z-10 w-full px-5 pt-6 pb-20 mt-auto flex flex-col justify-end">
                   <div className="space-y-3 p-5 rounded-3xl bg-black/55 backdrop-blur-md border border-white/15 shadow-2xl text-left">
                     {/* Only Title */}
                     <h2 className="font-serif text-2xl font-bold text-[#f4f3eb] leading-snug tracking-tight drop-shadow-sm">
@@ -212,7 +212,7 @@ export const TopHeroCarousel: React.FC<TopHeroCarouselProps> = ({
                 </div>
 
                 {/* DESKTOP VIEW: Full rich presentation with badges, quote, dual CTAs, and micro highlights */}
-                <div className="hidden sm:block relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-10 md:py-16">
+                <div className="hidden sm:block relative z-10 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 pt-10 pb-20 md:pt-14 md:pb-24">
                   <div className="max-w-3xl space-y-5 sm:space-y-6 p-6 sm:p-8 rounded-3xl bg-black/35 backdrop-blur-md border border-white/10 shadow-2xl">
                     
                     {/* Badge Tag */}
@@ -316,22 +316,22 @@ export const TopHeroCarousel: React.FC<TopHeroCarouselProps> = ({
           })}
         </div>
 
-        {/* Vertical Navigation & Status Controls (Floating Right Side) */}
-        <div className="absolute right-4 sm:right-8 top-1/2 -translate-y-1/2 z-30 flex flex-col items-center gap-3">
+        {/* Bottom Navigation & Scroll Controls (Always Centered at Base) */}
+        <div className="absolute bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 sm:gap-3 px-2.5 sm:px-3 py-1.5 rounded-full bg-stone-950/65 backdrop-blur-md border border-white/15 shadow-lg">
           
-          {/* Vertical Previous (Up Arrow) */}
+          {/* Previous Slide Button */}
           <button
             type="button"
             onClick={goToPrev}
-            className="w-10 h-10 rounded-full bg-stone-900/75 hover:bg-[#aa907d] text-white flex items-center justify-center border border-white/20 backdrop-blur-md shadow-md transition-all active:scale-95 cursor-pointer"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-stone-900/75 hover:bg-[#aa907d] text-white flex items-center justify-center border border-white/20 shadow-sm transition-all active:scale-95 cursor-pointer"
             title="Slide Anterior (Para Cima)"
             aria-label="Slide Anterior"
           >
-            <ChevronUp className="w-5 h-5" />
+            <ChevronUp className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
 
-          {/* Vertical Indicators & Numbers */}
-          <div className="flex flex-col items-center gap-2 py-2 px-1.5 rounded-full bg-stone-900/60 backdrop-blur-md border border-white/10">
+          {/* Horizontal Slide Indicators */}
+          <div className="flex items-center gap-2 px-2 py-1 rounded-full bg-stone-900/50 border border-white/10">
             {slides.map((_, idx) => (
               <button
                 key={idx}
@@ -339,8 +339,8 @@ export const TopHeroCarousel: React.FC<TopHeroCarouselProps> = ({
                 onClick={() => setCurrentIndex(idx)}
                 className={`transition-all duration-300 rounded-full cursor-pointer ${
                   idx === currentIndex
-                    ? 'h-6 w-2 bg-[#aa907d] shadow-sm'
-                    : 'h-2 w-2 bg-white/40 hover:bg-white/70'
+                    ? 'w-6 h-2 bg-[#aa907d] shadow-sm'
+                    : 'w-2 h-2 bg-white/40 hover:bg-white/70'
                 }`}
                 title={`Ir para slide ${idx + 1}`}
                 aria-label={`Slide ${idx + 1}`}
@@ -348,31 +348,39 @@ export const TopHeroCarousel: React.FC<TopHeroCarouselProps> = ({
             ))}
           </div>
 
-          {/* Vertical Next (Down Arrow) */}
+          {/* Next Slide Button */}
           <button
             type="button"
             onClick={goToNext}
-            className="w-10 h-10 rounded-full bg-stone-900/75 hover:bg-[#aa907d] text-white flex items-center justify-center border border-white/20 backdrop-blur-md shadow-md transition-all active:scale-95 cursor-pointer"
+            className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-stone-900/75 hover:bg-[#aa907d] text-white flex items-center justify-center border border-white/20 shadow-sm transition-all active:scale-95 cursor-pointer"
             title="Próximo Slide (Para Baixo)"
             aria-label="Próximo Slide"
           >
-            <ChevronDown className="w-5 h-5" />
+            <ChevronDown className="w-4 h-4 sm:w-5 sm:h-5" />
           </button>
 
           {/* Pause / Play Toggle */}
           <button
             type="button"
             onClick={() => setIsPaused(!isPaused)}
-            className="w-8 h-8 rounded-full bg-stone-900/70 hover:bg-stone-800 text-white/80 hover:text-white flex items-center justify-center border border-white/20 backdrop-blur-md transition-colors cursor-pointer mt-1"
+            className="w-7 h-7 sm:w-8 sm:h-8 rounded-full bg-stone-900/70 hover:bg-stone-800 text-white/80 hover:text-white flex items-center justify-center border border-white/20 transition-colors cursor-pointer"
             title={isPaused ? "Retomar rotação automática" : "Pausar slide"}
+            aria-label={isPaused ? "Retomar" : "Pausar"}
           >
             {isPaused ? <Play className="w-3 h-3 fill-current" /> : <Pause className="w-3 h-3" />}
           </button>
 
+          {/* Compact Counter on Mobile */}
+          <span className="sm:hidden text-[11px] font-mono text-stone-300 pl-1.5 border-l border-white/20">
+            <span className="text-[#aa907d] font-bold">0{currentIndex + 1}</span>
+            <span className="opacity-40">/</span>
+            <span>0{slides.length}</span>
+          </span>
+
         </div>
 
-        {/* Counter Badge (Bottom Left) */}
-        <div className="absolute bottom-6 left-4 sm:left-8 z-30 flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-xs font-mono text-stone-300 shadow-md">
+        {/* Counter Badge (Bottom Left - Desktop) */}
+        <div className="hidden sm:flex absolute bottom-6 left-8 z-30 items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-xs font-mono text-stone-300 shadow-md">
           <span className="text-[#aa907d] font-bold">0{currentIndex + 1}</span>
           <span className="opacity-40">/</span>
           <span>0{slides.length}</span>
